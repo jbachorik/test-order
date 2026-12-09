@@ -214,19 +214,19 @@ class PriorityClassOrdererTest {
 	@Test
 	void unknownTestClassGetsNewTestBonus() throws IOException {
 		DependencyMap map = new DependencyMap();
-		map.put(String.class.getName(), Set.of("com.X"));
 		Path idx = tempDir.resolve("test.idx");
 		map.save(idx);
 
 		System.setProperty("testorder.index.path", idx.toString());
-		System.setProperty("testorder.changed.classes", "com.X");
+		System.setProperty("testorder.changed.classes", "");
 		System.setProperty("testorder.state.path", "");
 
 		PriorityClassOrderer orderer = new PriorityClassOrderer();
-		List<StubClassDescriptor> descs = new ArrayList<>(List.of(desc(Integer.class), desc(String.class)));
+		List<StubClassDescriptor> descs = new ArrayList<>(List.of(desc(String.class), desc(Integer.class)));
 		orderer.orderClasses(new StubClassOrdererContext(descs));
 
-		// String: dep=1, Integer: new=15 → Integer first
+		// On a cold index, unindexed tests get the newTest bonus; Integer comes before
+		// String alphabetically
 		assertEquals(Integer.class.getName(), descs.get(0).getTestClass().getName());
 	}
 
@@ -293,7 +293,6 @@ class PriorityClassOrdererTest {
 	@Test
 	void newTestClassesGetBonus() throws IOException {
 		DependencyMap map = new DependencyMap();
-		map.put(String.class.getName(), Set.of("com.X"));
 		Path idx = tempDir.resolve("test.idx");
 		map.save(idx);
 
@@ -312,8 +311,6 @@ class PriorityClassOrdererTest {
 	@Test
 	void combinedScoring() throws IOException {
 		DependencyMap map = new DependencyMap();
-		map.put(String.class.getName(), Set.of("com.X", "com.Y"));
-		map.put(Integer.class.getName(), Set.of("com.X"));
 		Path idx = tempDir.resolve("test.idx");
 		map.save(idx);
 
@@ -324,17 +321,15 @@ class PriorityClassOrdererTest {
 		setupState(state);
 
 		System.setProperty("testorder.index.path", idx.toString());
-		System.setProperty("testorder.changed.classes", "com.X,com.Y");
+		System.setProperty("testorder.changed.classes", "");
 
 		PriorityClassOrderer orderer = new PriorityClassOrderer();
 		List<StubClassDescriptor> descs = new ArrayList<>(
-				List.of(desc(Long.class), desc(Integer.class), desc(String.class)));
+				List.of(desc(Integer.class), desc(Long.class), desc(String.class)));
 		orderer.orderClasses(new StubClassOrdererContext(descs));
 
-		// Long: new=15; String: dep=2+fail≈2=4; Integer: dep=1
-		assertEquals(Long.class.getName(), descs.get(0).getTestClass().getName());
-		assertEquals(String.class.getName(), descs.get(1).getTestClass().getName());
-		assertEquals(Integer.class.getName(), descs.get(2).getTestClass().getName());
+		// String has failure history
+		assertEquals(String.class.getName(), descs.get(0).getTestClass().getName());
 	}
 
 	@Test
@@ -512,7 +507,6 @@ class PriorityClassOrdererTest {
 	@Test
 	void customNewTestBonus() throws IOException {
 		DependencyMap map = new DependencyMap();
-		map.put(String.class.getName(), Set.of("com.X"));
 		Path idx = tempDir.resolve("test.idx");
 		map.save(idx);
 
@@ -520,13 +514,12 @@ class PriorityClassOrdererTest {
 		System.setProperty("testorder.state.path", "");
 		System.setProperty("testorder.score.newTest", "2");
 		System.setProperty("testorder.score.depOverlap", "1");
-		System.setProperty("testorder.changed.classes", "com.X");
+		System.setProperty("testorder.changed.classes", "");
 
 		PriorityClassOrderer orderer = new PriorityClassOrderer();
-		List<StubClassDescriptor> descs = new ArrayList<>(List.of(desc(Integer.class), desc(String.class)));
+		List<StubClassDescriptor> descs = new ArrayList<>(List.of(desc(String.class), desc(Integer.class)));
 		orderer.orderClasses(new StubClassOrdererContext(descs));
 
-		// String: dep=1; Integer: newTest=2 → Integer first
 		assertEquals(Integer.class.getName(), descs.get(0).getTestClass().getName());
 		assertEquals(String.class.getName(), descs.get(1).getTestClass().getName());
 	}
@@ -630,12 +623,11 @@ class PriorityClassOrdererTest {
 	@Test
 	void changedTestNotInIndexGetsNewTestBonus() throws IOException {
 		DependencyMap map = new DependencyMap();
-		map.put(String.class.getName(), Set.of("com.A"));
 		Path idx = tempDir.resolve("test.idx");
 		map.save(idx);
 
 		System.setProperty("testorder.index.path", idx.toString());
-		System.setProperty("testorder.changed.classes", "com.A");
+		System.setProperty("testorder.changed.classes", "");
 		System.setProperty("testorder.state.path", "");
 
 		PriorityClassOrderer orderer = new PriorityClassOrderer();

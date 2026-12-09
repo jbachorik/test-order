@@ -899,7 +899,11 @@ public class DependencyMap {
 	}
 
 	private Set<String> computeUbiquitousDeps(double threshold) {
-		if (dependencies.isEmpty())
+		// Do not compute ubiquitous dependencies for small dependency maps (e.g. unit
+		// tests or tiny indexes)
+		// where every dependency is naturally referenced by 100% of the tests in the
+		// map.
+		if (dependencies.size() < 5)
 			return Collections.emptySet();
 		Map<String, Integer> freq = new HashMap<>();
 		for (Set<String> deps : dependencies.values()) {
