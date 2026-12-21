@@ -499,7 +499,10 @@ class NativeChangeDetectorTest {
 		Set<String> cached = NativeChangeDetector.detect(ChangeDetector.Mode.UNCOMMITTED, root,
 				List.of(root.resolve("n")), hashFile, null, true, snapshot);
 
-		assertEquals(Set.of("n/new.cpp"), direct);
+		// Both endpoints are reported: the destination (new code) and the origin
+		// (old code still in the warm index). This prevents the rename from
+		// hiding the change from tests whose edges point at the pre-rename key.
+		assertEquals(Set.of("n/old.cpp", "n/new.cpp"), direct);
 		assertEquals(direct, cached);
 		assertTrue(snapshot.statusPorcelainPaths().containsAll(List.of("n/old.cpp", "n/new.cpp")),
 				"general status consumers retain both rename endpoints");

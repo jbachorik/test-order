@@ -107,7 +107,6 @@ public final class NativeCollectOperation {
 			log.info("[test-order] Native collect: compiled-source scoping active — " + compiledKeys.size()
 					+ " compiled source file(s) from the declared binaries");
 		}
-
 		// 1. gcov artifacts → test → native file edges
 		NativeCoverageParser.Result parsed = NativeCoverageParser.parse(projectRoot, coverageDir, nativeRoots);
 		warnings.addAll(parsed.warnings());
@@ -124,8 +123,10 @@ public final class NativeCollectOperation {
 			testToFiles = filtered;
 		}
 
-		// 2. JNI exports → member key → native file(s)
-		Map<String, Set<String>> fileToExports = JniExportScanner.scan(projectRoot, nativeRoots);
+		// 2. JNI exports → member key → native file(s). When scoping is active,
+		// pass the compiled set so the scanner skips reading sources outside it.
+		Map<String, Set<String>> fileToExports = JniExportScanner.scan(projectRoot, nativeRoots,
+				scoped && !compiledKeys.isEmpty() ? compiledKeys : null);
 		if (scoped && !compiledKeys.isEmpty()) {
 			fileToExports.keySet().retainAll(compiledKeys);
 		}

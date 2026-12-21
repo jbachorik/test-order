@@ -85,6 +85,15 @@ final class GitPathListings {
 			if (includePath.test(destination)) {
 				selected.add(destination);
 			}
+			// Rename origin: the warm index may still hold the old path, so a
+			// renamed file must report both endpoints to avoid hiding the change
+			// from tests whose edges point at the pre-rename key.
+			if (record.origin() != null) {
+				String origin = record.origin().replace('\\', '/');
+				if (includePath.test(origin)) {
+					selected.add(origin);
+				}
+			}
 		}
 		return selected;
 	}

@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -97,6 +98,13 @@ public final class NativeChangeDetector {
 			Set<String> normalized = new LinkedHashSet<>();
 			for (String entry : ChangeDetectionSupport.parseExplicitClasses(explicitPaths)) {
 				String portableEntry = entry.replace('\\', '/');
+				if (isAbsoluteNativeKey(portableEntry)) {
+					// A portable absolute form (e.g. C:/.. on POSIX) is not a host path:
+					// preserve it as an absolute-form key instead of resolving it
+					// against the project root, where '..' could cancel the drive.
+					normalized.add(portableEntry);
+					continue;
+				}
 				try {
 					Path path = Path.of(portableEntry);
 					Path absolute = path.isAbsolute() ? path : absoluteRoot.resolve(path);
@@ -132,10 +140,28 @@ public final class NativeChangeDetector {
 		if (nativeRoots == null || nativeRoots.isEmpty() || hashFile == null) {
 			return;
 		}
-		Map<String, NativeHashEntry> previous = Files.exists(hashFile) ? loadNativeHashes(hashFile) : Map.of();
+		Map<String, NativeHashEntry> previous = loadPreviousHashes(hashFile);
 		Map<String, NativeHashEntry> current = scanNativeRootEntries(projectRoot.toAbsolutePath().normalize(),
 				nativeRoots, previous);
 		saveNativeHashes(current, hashFile);
+	}
+
+	/**
+	 * Loads the previous native snapshot, treating an unreadable baseline as a
+	 * cache miss (empty map) rather than a hard failure — an explicit snapshot run
+	 * must still be able to rebuild a truncated or corrupt baseline.
+	 */
+	private static Map<String, NativeHashEntry> loadPreviousHashes(Path hashFile) {
+		if (!Files.exists(hashFile)) {
+			return Map.of();
+		}
+		try {
+			return loadNativeHashes(hashFile);
+		} catch (IOException e) {
+			TestOrderLogger.warn("Native hash snapshot {} is unreadable ({}); rebuilding from source roots", hashFile,
+					e.getMessage());
+			return Map.of();
+		}
 	}
 
 	private static Set<String> detectSinceLastRun(Path projectRoot, List<Path> nativeRoots, Path hashFile,
@@ -143,7 +169,7 @@ public final class NativeChangeDetector {
 		if (hashFile == null) {
 			throw new IOException("since-last-run change detection requires a native hash file path");
 		}
-		Map<String, NativeHashEntry> previous = Files.exists(hashFile) ? loadNativeHashes(hashFile) : Map.of();
+		Map<String, NativeHashEntry> previous = loadPreviousHashes(hashFile);
 		Map<String, NativeHashEntry> current = scanNativeRootEntries(projectRoot, nativeRoots, previous);
 		Map<String, String> currentHashes = hashesOf(current);
 		Set<String> changed;
@@ -173,6 +199,7 @@ public final class NativeChangeDetector {
 		if (nativeRoots == null) {
 			return entries;
 		}
+		Set<String> processedKeys = new HashSet<>();
 		for (Path configuredRoot : nativeRoots) {
 			if (configuredRoot == null) {
 				continue;
@@ -193,27 +220,44 @@ public final class NativeChangeDetector {
 			try (Stream<Path> walk = Files.walk(walkRoot)) {
 				files = walk.filter(p -> Files.isRegularFile(p) && isNativeSourceFile(p.getFileName().toString()))
 						.toList();
-			} catch (IOException e) {
+			} catch (IOException | UncheckedIOException e) {
 				TestOrderLogger.warn("Failed to scan native source root {}: {}", root, e.getMessage());
+				// Preserve the previous entries for this root: an unreadable root is
+				// not evidence that its tracked files were deleted, and publishing
+				// a partial map would record mass deletions.
+				String rootPrefix = nativeKey(projectRoot, root) + "/";
+				previous.forEach((key, value) -> {
+					if (key.startsWith(rootPrefix) && processedKeys.add(key)) {
+						entries.put(key, value);
+					}
+				});
 				continue;
 			}
 			for (Path file : files) {
 				String key = nativeKey(projectRoot, root.resolve(walkRoot.relativize(file)));
+				if (!processedKeys.add(key)) {
+					// Overlapping declared roots: the first (outermost) walk already
+					// produced this key's entry.
+					continue;
+				}
 				BasicFileAttributes attributes = null;
 				try {
 					attributes = Files.readAttributes(file, BasicFileAttributes.class);
 				} catch (IOException ignored) {
 					// Hash anyway; unavailable metadata can never justify reusing a hash.
 				}
+				String hash = FileHashStore.sha256RawSafe(file);
 				NativeHashEntry old = previous.get(key);
-				if (attributes != null && old != null && old.size() != null && old.modified() != null
+				if (attributes != null && !hash.isEmpty() && old != null && old.size() != null && old.modified() != null
 						&& old.size() == attributes.size() && old.modified().equals(attributes.lastModifiedTime())) {
 					entries.put(key, old);
 				} else {
+					// A failed read (empty hash) must never reuse metadata: the next
+					// scan would see identical metadata for different bytes.
 					entries.put(key,
-							new NativeHashEntry(FileHashStore.sha256RawSafe(file),
-									attributes == null ? null : attributes.size(),
-									attributes == null ? null : attributes.lastModifiedTime()));
+							new NativeHashEntry(hash,
+									hash.isEmpty() ? null : attributes == null ? null : attributes.size(),
+									hash.isEmpty() ? null : attributes == null ? null : attributes.lastModifiedTime()));
 				}
 			}
 		}
@@ -259,7 +303,9 @@ public final class NativeChangeDetector {
 	private static Set<String> diffHashes(Map<String, String> previous, Map<String, String> current) {
 		Set<String> changed = new TreeSet<>();
 		current.forEach((key, hash) -> {
-			if (!hash.equals(previous.get(key))) {
+			// An empty hash marks a failed read: conservatively report the file as
+			// changed until its contents can be hashed successfully.
+			if (hash.isEmpty() || !hash.equals(previous.get(key))) {
 				changed.add(key);
 			}
 		});
@@ -331,14 +377,24 @@ public final class NativeChangeDetector {
 		}
 		Path temporaryFile = PersistenceSupport.temporarySibling(hashFile);
 		boolean published = false;
+		// The raw stream is declared first so it closes even if a wrapper in the
+		// chain (LZ4 frame header write, charset encoder) fails during construction.
+		OutputStream rawOut = outputFactory.open(temporaryFile);
 		try {
-			try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
-					LZ4Support.frameOutputStreamHC(outputFactory.open(temporaryFile)), StandardCharsets.UTF_8))) {
+			try (BufferedWriter writer = new BufferedWriter(
+					new OutputStreamWriter(LZ4Support.frameOutputStreamHC(rawOut), StandardCharsets.UTF_8))) {
 				writer.write(NATIVE_HASH_SNAPSHOT_VERSION);
 				writer.write('\n');
 				for (Map.Entry<String, NativeHashEntry> entry : hashes.entrySet().stream()
 						.sorted(Map.Entry.comparingByKey()).toList()) {
 					NativeHashEntry value = entry.getValue();
+					if (entry.getKey().indexOf('\n') >= 0 || entry.getKey().indexOf('\t') >= 0) {
+						// The snapshot format is line/tab delimited; such keys cannot
+						// round-trip. Skip them (rare, non-portable filenames) rather
+						// than corrupting every following record.
+						TestOrderLogger.warn("Skipping native snapshot key with newline or tab: {}", entry.getKey());
+						continue;
+					}
 					writer.write(entry.getKey());
 					writer.write('\t');
 					writer.write(value.hash());
@@ -359,6 +415,11 @@ public final class NativeChangeDetector {
 		} finally {
 			if (!published) {
 				Files.deleteIfExists(temporaryFile);
+				try {
+					rawOut.close();
+				} catch (IOException ignored) {
+					// Best-effort close on the failure path.
+				}
 			}
 		}
 	}
@@ -377,9 +438,10 @@ public final class NativeChangeDetector {
 				continue;
 			}
 			Path declaredRoot = configuredRoot.isAbsolute() ? configuredRoot : projectRoot.resolve(configuredRoot);
-			if (Files.isDirectory(declaredRoot)) {
-				roots.add(new RootPrefix(declaredRoot, ChangeDetector.toGitPrefix(projectRoot, declaredRoot, gitRoot)));
-			}
+			// Keep the prefix even when the directory is absent: a deleted directory
+			// must still let its tracked deletions match (the git listing carries
+			// them; the missing directory only means there is nothing to walk).
+			roots.add(new RootPrefix(declaredRoot, ChangeDetector.toGitPrefix(projectRoot, declaredRoot, gitRoot)));
 		}
 		if (roots.isEmpty()) {
 			return Set.of();

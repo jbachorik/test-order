@@ -49,18 +49,35 @@ public final class JniExportScanner {
 			return null;
 		}
 		String body = jniName.substring("Java_".length());
-		// Strip the overload signature suffix ("...__II" → "..._method")
-		int overload = body.indexOf("__");
+		// Strip the overload signature suffix ("...__II" → "..._method").
+		// The delimiter is "__" followed by a parameter-type encoding character
+		// (I J Z B C S F D L [ or end), NOT "__1" which is an escaped underscore
+		// inside the method name (e.g. Java_Foo__1run → method `_run`).
+		int overload = findOverloadDelimiter(body);
 		if (overload >= 0) {
 			body = body.substring(0, overload);
 		}
 		// Token-scan: "_1" is a literal underscore inside the current segment,
-		// any other "_" ends the current segment.
+		// "_0hhhh" is a unicode escape for the character, any other "_" ends
+		// the current segment.
 		List<String> segments = new ArrayList<>();
 		StringBuilder current = new StringBuilder();
 		for (int i = 0; i < body.length(); i++) {
 			char c = body.charAt(i);
 			if (c == '_') {
+				if (i + 2 < body.length() && body.charAt(i + 1) == '0') {
+					// _0hhhh: unicode escape — decode and append to the current segment
+					if (i + 5 < body.length()) {
+						try {
+							int cp = Integer.parseInt(body.substring(i + 2, i + 6), 16);
+							current.append((char) cp);
+							i += 5;
+							continue;
+						} catch (NumberFormatException ignored) {
+							// fall through to separator handling
+						}
+					}
+				}
 				if (i + 1 < body.length() && body.charAt(i + 1) == '1') {
 					current.append('_');
 					i++;
@@ -87,6 +104,29 @@ public final class JniExportScanner {
 	}
 
 	/**
+	 * Finds the overload-signature delimiter: the first {@code __} followed by a
+	 * JNI parameter-type encoding character (I J Z B C S F D L [) or end of string.
+	 * {@code __} followed by {@code _1} (escaped underscore) or {@code _0hhhh}
+	 * (unicode escape) is part of the method name, not a delimiter.
+	 */
+	private static int findOverloadDelimiter(String body) {
+		int idx = 0;
+		while ((idx = body.indexOf("__", idx)) >= 0) {
+			int after = idx + 2;
+			if (after >= body.length()) {
+				return idx; // trailing __ — treat as delimiter
+			}
+			char next = body.charAt(after);
+			if (next == 'I' || next == 'J' || next == 'Z' || next == 'B' || next == 'C' || next == 'S' || next == 'F'
+					|| next == 'D' || next == 'L' || next == '[') {
+				return idx;
+			}
+			idx = after;
+		}
+		return -1;
+	}
+
+	/**
 	 * Scans all declared native source roots for JNI exports.
 	 *
 	 * @param projectRoot
@@ -97,6 +137,15 @@ public final class JniExportScanner {
 	 * @return map of native file key → set of demangled {@code FQCN#method} keys
 	 */
 	public static Map<String, Set<String>> scan(Path projectRoot, List<Path> sourceRoots) {
+		return scan(projectRoot, sourceRoots, null);
+	}
+
+	/**
+	 * Scans for JNI exports, optionally skipping files whose unit key is not in
+	 * {@code compiledKeys} (used by compiled-source scoping to avoid reading
+	 * sources outside the compiled inventory). {@code null} scans everything.
+	 */
+	public static Map<String, Set<String>> scan(Path projectRoot, List<Path> sourceRoots, Set<String> compiledKeys) {
 		Map<String, Set<String>> exports = new TreeMap<>();
 		for (Path root : sourceRoots) {
 			if (root == null || !Files.isDirectory(root)) {
@@ -124,11 +173,21 @@ public final class JniExportScanner {
 					continue;
 				}
 				Path declaredFile = root.resolve(walkRoot.relativize(file));
+				if (compiledKeys != null) {
+					String key = me.bechberger.testorder.changes.NativeChangeDetector.nativeKey(projectRoot,
+							declaredFile);
+					if (!compiledKeys.contains(key)) {
+						continue;
+					}
+				}
 				try {
 					if (Files.size(file) > MAX_FILE_BYTES) {
 						continue;
 					}
-					Set<String> found = scanFile(Files.readString(file, StandardCharsets.ISO_8859_1));
+					// UTF-8 with replacement: valid UTF-8 keeps its identifier boundaries,
+					// malformed files no longer abort scanning (the String constructor
+					// replaces malformed sequences with U+FFFD, which is not a word char).
+					Set<String> found = scanFile(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
 					if (!found.isEmpty()) {
 						exports.computeIfAbsent(me.bechberger.testorder.changes.NativeChangeDetector
 								.nativeKey(projectRoot, declaredFile), k -> new TreeSet<>()).addAll(found);

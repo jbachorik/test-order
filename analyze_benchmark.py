@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+import sys
 import json
 import csv
 from pathlib import Path
 
 # Read the most recent chart.json
-chart_path = Path("/Users/i560383_1/code/experiments/test-order/target/bench-apfd/20261008_223724/chart.json")
+chart_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("target/bench-apfd/chart.json")
 with open(chart_path) as f:
     data = json.load(f)
 

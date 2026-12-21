@@ -126,12 +126,16 @@ class IndexCompactionOperationTest {
 
 		DependencyMap compacted = DependencyMap.load(indexFile);
 		assertTrue(compacted.testClasses().contains(currentTest));
-		assertFalse(compacted.testClasses().contains(staleTest));
+		// Native-only tests (no .deps entry) are now preserved by compaction:
+		// their edges are carried over and their test entries inserted.
+		assertTrue(compacted.testClasses().contains(staleTest),
+				"native-only tests must survive compaction (coverage artifacts are a valid source)");
 		assertTrue(compacted.isNativeUnit("src/current.cpp"));
+		assertTrue(compacted.isNativeUnit("src/stale.cpp"));
 		assertTrue(compacted.get(currentTest).contains("src/current.cpp"));
-		assertTrue(warnings.stream()
-				.anyMatch(message -> message.contains(staleTest) && message.contains("absent from rebuilt .deps")));
-		assertTrue(infos.stream().anyMatch(message -> message.contains("Preserved 1 native edge(s)")));
+		assertTrue(compacted.get(staleTest).contains("src/stale.cpp"));
+		assertTrue(infos.stream().anyMatch(message -> message.contains("Preserved 2 native edge(s)")));
+		assertTrue(infos.stream().anyMatch(message -> message.contains("coverage-only test class")));
 	}
 
 	@Test

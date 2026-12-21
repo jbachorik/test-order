@@ -17,7 +17,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$SCRIPT_DIR/.."
 PETCLINIC="$ROOT/third-party/spring-petclinic"
-PLUGIN_VERSION="0.1.0"
+PLUGIN_VERSION="$(mvn -B -ntp -q -Dexpression=project.version -DforceStdout 2>/dev/null)"
 STOP_ON_FIRST=false
 
 while [[ $# -gt 0 ]]; do
@@ -69,27 +69,39 @@ fi
 # ── 4. Check the report ───────────────────────────────────────────────────────
 REPORT="$PETCLINIC/.test-order/detection/od-detection-report.json"
 
-if [[ ! -f "$REPORT" ]]; then
-    log "ERROR: No report at $REPORT — did detection run?"
+# Remove any stale report from a prior invocation so this run's result is
+# the only possible source of truth.
+rm -f "$REPORT"
+
+FINDING_COUNT=$(python3 - "$REPORT" <<'PYEOF'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+    findings = data.get("findings", [])
+    if not isinstance(findings, list):
+        print("ERROR: findings is not a list", file=sys.stderr)
+        sys.exit(2)
+    print(len(findings))
+    for f in findings:
+        victim = f.get("victim", "?")
+        ftype  = f.get("type", "?")
+        chain  = " -> ".join(f.get("dependencyChain", []))
+        print(f"  [{ftype}] victim={victim}  chain={chain}", file=sys.stderr)
+except (json.JSONDecodeError, FileNotFoundError) as e:
+    print(f"ERROR: {e}", file=sys.stderr)
+    sys.exit(2)
+PYEOF
+)
+READ_STATUS=$?
+if [[ $READ_STATUS -ne 0 ]]; then
+    log "ERROR: Failed to parse detection report (exit $READ_STATUS)"
     exit 2
 fi
 
-FINDING_COUNT=$(python3 -c "
-import json, sys
-data = json.load(open('$REPORT'))
-findings = data.get('findings', [])
-print(len(findings))
-for f in findings:
-    victim = f.get('victim', '?')
-    ftype  = f.get('type', '?')
-    chain  = ' -> '.join(f.get('dependencyChain', []))
-    print(f'  [{ftype}] victim={victim}  chain={chain}', file=sys.stderr)
-" 2>&1 | tee /dev/stderr | head -1)
-
 if [[ "$FINDING_COUNT" -gt 0 ]]; then
-    log "SUCCESS: ${FINDING_COUNT} OD finding(s) detected — LocalePolluterTest/LocaleVictimTest caught."
+    log "SUCCESS: ${FINDING_COUNT} OD finding(s) detected."
     exit 0
 else
-    log "FAILURE: No OD findings — detection did not catch LocalePolluterTest/LocaleVictimTest."
+    log "FAILURE: No OD findings — detection did not catch the expected pair."
     exit 1
 fi

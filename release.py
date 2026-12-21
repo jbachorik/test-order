@@ -37,10 +37,16 @@ ROOT = Path(__file__).resolve().parent
 
 def _current_version() -> str:
     text = (ROOT / "pom.xml").read_text()
-    # Prefer SNAPSHOT version (project is in development), fall back to release version
-    m = re.search(r"<version>(\d+\.\d+\.\d+)-SNAPSHOT</version>", text)
+    # Match the project's own <version> in the <project> coordinates block,
+    # not any dependency/plugin/parent version elsewhere in the POM.
+    # The project version appears before <packaging>, <name>, or <description>.
+    m = re.search(
+        r"<artifactId>test-order-parent</artifactId>\s*<version>(\d+\.\d+\.\d+)(?:-SNAPSHOT)?</version>",
+        text,
+    )
     if not m:
-        m = re.search(r"<version>(\d+\.\d+\.\d+)</version>", text)
+        # Fallback: first <version> in the file (project coordinates are first)
+        m = re.search(r"<version>(\d+\.\d+\.\d+)(?:-SNAPSHOT)?</version>", text)
     if not m:
         sys.exit("ERROR: cannot parse release version from pom.xml")
     return m.group(1)
@@ -117,8 +123,15 @@ def bump_files(old: str, new: str, dry: bool = False) -> list[str]:
     Returns sorted list of relative paths of changed files.
     """
     changed: list[str] = []
-    # Always replace both "old-SNAPSHOT" and "old" — covers releasing from a SNAPSHOT
-    patterns = [f"{old}-SNAPSHOT", old]
+    # Single-pass replacement: substitute old-SNAPSHOT first, then bare old.
+    # Both patterns are applied to the ORIGINAL text simultaneously (via re.sub
+    # with alternation) to prevent the second pattern from rewriting the result
+    # of the first (e.g. 0.1.1 → 0.1.10 → 0.1.100).
+    _version_re = re.compile(
+        re.escape(old) + r"-SNAPSHOT\b|" + re.escape(old) + r"\b"
+    )
+    def _replace_version(m: re.Match) -> str:
+        return new
 
     # Pattern for Gradle plugin id lines: id 'me.bechberger.test-order' version 'X.Y.Z'
     _gradle_id_re = re.compile(
@@ -155,13 +168,12 @@ def bump_files(old: str, new: str, dry: bool = False) -> list[str]:
         text = p.read_text()
         if not _pom_wants_bump(text, old):
             continue
-        matched = any(pat in text for pat in patterns)
+        matched = _version_re.search(text) is not None
         if not matched:
             continue
         rel = str(p.relative_to(ROOT))
         if not dry:
-            for pat in patterns:
-                text = text.replace(pat, new)
+            text = _version_re.sub(_replace_version, text)
             p.write_text(text)
         changed.append(rel)
 
@@ -173,11 +185,9 @@ def bump_files(old: str, new: str, dry: bool = False) -> list[str]:
             new_text = text
             for anchor_re in _java_anchors:
                 def _replace_anchor(m: re.Match) -> str:
-                    groups = list(m.groups())
-                    # Replace the version capture group (always group index 1 or 2)
-                    # by substituting 'old' with 'new' and dropping SNAPSHOT suffix
-                    result = m.group(0).replace(old + "-SNAPSHOT", new).replace(old, new)
-                    return result
+                    # Replace the version in the match using the single-pass
+                    # version regex to avoid sequential-rewrite corruption.
+                    return _version_re.sub(_replace_version, m.group(0))
                 new_text = anchor_re.sub(_replace_anchor, new_text)
             if new_text != text:
                 rel = str(p.relative_to(ROOT))
@@ -186,7 +196,7 @@ def bump_files(old: str, new: str, dry: bool = False) -> list[str]:
                 changed.append(rel)
             continue
 
-        matched = any(pat in text for pat in patterns)
+        matched = _version_re.search(text) is not None
         gradle_match = bool(_gradle_id_re.search(text)) if p.suffix in (".gradle", ".kts") else False
         self_match = (
             "test-order-gradle-plugin" in str(p) and bool(_gradle_self_re.search(text))
@@ -195,8 +205,7 @@ def bump_files(old: str, new: str, dry: bool = False) -> list[str]:
             continue
         rel = str(p.relative_to(ROOT))
         if not dry:
-            for pat in patterns:
-                text = text.replace(pat, new)
+            text = _version_re.sub(_replace_version, text)
             if gradle_match:
                 text = _gradle_id_re.sub(rf"\g<1>{new}\2", text)
             if self_match:

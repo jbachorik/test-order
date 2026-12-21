@@ -92,7 +92,17 @@ public final class NativeCoverageParser {
 		int[] parsed = new int[1];
 
 		List<Path> artifacts;
-		try (Stream<Path> walk = Files.walk(coverageDir)) {
+		// Resolve through symlinks: Files.walk does not descend into a symlinked
+		// coverage directory. Fall back to the lexical path if toRealPath fails.
+		Path walkDir;
+		try {
+			walkDir = coverageDir.toRealPath();
+		} catch (IOException e) {
+			walkDir = coverageDir;
+			warnings.add(
+					"Could not resolve coverage directory " + coverageDir + " to its real path: " + e.getMessage());
+		}
+		try (Stream<Path> walk = Files.walk(walkDir)) {
 			artifacts = walk.filter(Files::isRegularFile).filter(p -> {
 				String n = p.getFileName().toString().toLowerCase(Locale.ROOT);
 				return n.endsWith(".json") || n.endsWith(".jsonl");
@@ -302,7 +312,7 @@ public final class NativeCoverageParser {
 		String name = artifact.getFileName().toString();
 		int dot = name.lastIndexOf('.');
 		String stem = dot > 0 ? name.substring(0, dot) : name;
-		if (stem.isEmpty() || !stem.contains(".")) {
+		if (stem.isEmpty()) {
 			return null;
 		}
 		for (String part : stem.split("\\.", -1)) {

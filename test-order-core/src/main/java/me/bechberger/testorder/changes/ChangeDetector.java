@@ -176,7 +176,10 @@ public class ChangeDetector {
 			}
 		}
 		String prefix = relative.toString().replace('\\', '/');
-		if (prefix.isBlank()) {
+		// Only an empty relative path means the root IS the repository root.
+		// A whitespace-only directory name is a legal prefix and must keep its
+		// separator, or its files would match the whole-repository filter.
+		if (prefix.isEmpty()) {
 			return "";
 		}
 		if (!prefix.endsWith("/"))

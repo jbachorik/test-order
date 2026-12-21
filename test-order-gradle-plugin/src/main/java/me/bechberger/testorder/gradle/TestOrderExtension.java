@@ -463,7 +463,11 @@ public abstract class TestOrderExtension {
         getCoverageOutputDir().convention(project.getLayout().getBuildDirectory().dir("coverage-reports"));
         getTestOrderCoverageEnforce().convention(false);
         if (isSubproject) {
-            getNativeHashFile().convention(localDir.dir("hashes").file(project.getName() + "-native-hashes.lz4"));
+            // Use the full Gradle path (not just the leaf name) to avoid
+            // collisions between sibling subprojects with the same leaf name.
+            String pathHash = Integer.toHexString(project.getPath().hashCode());
+            getNativeHashFile().convention(localDir.dir("hashes")
+                    .file(project.getName() + "-" + pathHash + "-native-hashes.lz4"));
         } else {
             getNativeHashFile().convention(localDir.file("native-hashes.lz4"));
         }

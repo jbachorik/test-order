@@ -919,7 +919,7 @@ public class DependencyMap {
 	}
 
 	/**
-	 * Saves in section-based binary format v1 (LZ4-compressed, trie +
+	 * Saves in the current section-based binary format (LZ4-compressed, trie +
 	 * RoaringBitmaps, row-deduped, per-method deps, and member-level deps). Each
 	 * data block is written as a typed section with a length prefix so that future
 	 * readers can skip unknown sections.
@@ -2057,7 +2057,22 @@ public class DependencyMap {
 		Map<String, Set<String>> base = baseDeps == null ? Map.of() : baseDeps;
 		return PersistenceSupport.withFileLock(indexFile, () -> {
 			evictCache(indexFile);
-			DependencyMap map = Files.exists(indexFile) ? loadOrCreateFresh(indexFile) : new DependencyMap();
+			// Propagate load errors: an unreadable learned index must not be
+			// silently replaced with a native-only index. Native collection
+			// augments an existing index; creating one from scratch is a separate,
+			// explicit operation (the index-missing branch above).
+			DependencyMap map;
+			if (Files.exists(indexFile)) {
+				try {
+					map = load(indexFile);
+				} catch (IOException e) {
+					throw new IOException("Cannot collect native coverage: existing index " + indexFile
+							+ " is unreadable (" + e.getMessage() + ") — fix or remove it explicitly; "
+							+ "replacing it would lose all learned Java edges", e);
+				}
+			} else {
+				map = new DependencyMap();
+			}
 			Map<String, Set<String>> derivedResult = deriveDeps.apply(map);
 			Map<String, Set<String>> derived = derivedResult == null ? Map.of() : derivedResult;
 			boolean hasBaseEdges = base.values().stream().anyMatch(values -> values != null && !values.isEmpty());

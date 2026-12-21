@@ -107,17 +107,29 @@ def repo_java_home(repo: str) -> str:
 def repo_already_configured(repo: str) -> bool:
     return _bash_fn("detect_plugin_already_configured", repo) == "true"
 
-def inject_plugin(repo: str) -> None:
+def inject_plugin(repo: str) -> tuple[bool, str]:
+    """Injects the test-order extension and returns (injected, original_xml).
+    The caller must restore the original file in a finally block."""
     if repo_already_configured(repo):
-        return
+        return False, ""
     mvn_dir  = THIRD_PARTY / repo / ".mvn"
-    ext_file = mvn_dir / "extensions.xml"
-    if ext_file.exists() and PLUGIN_ARTIFACT in ext_file.read_text():
-        return
+    ext_file = mvn_dir / ".mvn" / "extensions.xml"
+    original = ext_file.read_text() if ext_file.exists() else None
+    if original is not None and PLUGIN_ARTIFACT in original:
+        return False, original
     mvn_dir.mkdir(exist_ok=True)
-    ext_file.write_text(EXT_XML.format(
-        group=PLUGIN_GROUP, artifact=PLUGIN_ARTIFACT, version=PLUGIN_VERSION,
-    ))
+    if original is not None:
+        # Merge: preserve existing extensions, append test-order
+        merged = original.replace("</extensions>",
+            EXT_XML.format(group=PLUGIN_GROUP, artifact=PLUGIN_ARTIFACT,
+                           version=PLUGIN_VERSION) + "\n</extensions>")
+        ext_file.write_text(merged)
+    else:
+        ext_file.parent.mkdir(parents=True, exist_ok=True)
+        ext_file.write_text(EXT_XML.format(
+            group=PLUGIN_GROUP, artifact=PLUGIN_ARTIFACT, version=PLUGIN_VERSION,
+        ))
+    return True, original or ""
 
 def build_base_args(repo: str) -> tuple[list[str], dict]:
     module    = repo_module(repo)
@@ -218,13 +230,24 @@ def bench(repos: list[str], runs: int, out_path: Path) -> None:
 
     try:
         for repo in repos:
-            if not (THIRD_PARTY / repo).is_dir():
+            repo_dir = THIRD_PARTY / repo
+            # Containment: the resolved path must stay under THIRD_PARTY.
+            if not repo_dir.resolve().is_relative_to(THIRD_PARTY.resolve()):
+                print(f"SKIP {repo}: resolves outside third-party/")
+                continue
+            if not repo_dir.is_dir():
                 print(f"SKIP {repo}: not found in third-party/")
                 continue
 
-            inject_plugin(repo)
-            base_args, env = build_base_args(repo)
-            n_tests = -1
+            injected, original_xml = inject_plugin(repo)
+            backup_dir = repo_dir / ".test-order-benchmark-backup"
+            live_dir = repo_dir / ".test-order"
+            try:
+                # Back up pre-existing state so the benchmark can restore it.
+                if live_dir.exists():
+                    shutil.copytree(live_dir, backup_dir, dirs_exist_ok=True)
+                base_args, env = build_base_args(repo)
+                n_tests = -1
 
             print(f"\n{'='*60}")
             print(f"  {repo}")
@@ -254,9 +277,14 @@ def bench(repos: list[str], runs: int, out_path: Path) -> None:
 
                 # ── learn run per mode ──
                 for mode in MODES:
-                    index_dir = THIRD_PARTY / repo / ".test-order"
-                    if index_dir.exists():
-                        shutil.rmtree(index_dir)
+                    # Remove only the benchmark-created index, restoring any
+                    # backed-up pre-existing state (state.lz4 has run history).
+                    if backup_dir.exists():
+                        if live_dir.exists():
+                            shutil.rmtree(live_dir)
+                        shutil.copytree(backup_dir, live_dir, dirs_exist_ok=True)
+                    elif live_dir.exists():
+                        shutil.rmtree(live_dir)
 
                     learn_log  = log_dir / repo / f"learn_{mode}_run{run_i}.log"
                     learn_args = base_args + [
@@ -289,6 +317,20 @@ def bench(repos: list[str], runs: int, out_path: Path) -> None:
                         "overhead_pct":     overhead_pct,
                         "status":           status,
                     })
+            finally:
+                # Restore pre-existing state after all trials for this repo.
+                if backup_dir.exists():
+                    if live_dir.exists():
+                        shutil.rmtree(live_dir)
+                    shutil.copytree(backup_dir, live_dir, dirs_exist_ok=True)
+                    shutil.rmtree(backup_dir)
+                # Restore the original extensions.xml if we injected.
+                if injected and original_xml is not None:
+                    ext_file = repo_dir / ".mvn" / "extensions.xml"
+                    ext_file.write_text(original_xml)
+                elif injected:
+                    ext_file = repo_dir / ".mvn" / "extensions.xml"
+                    ext_file.unlink(missing_ok=True)
     finally:
         csv_out.close()
 
