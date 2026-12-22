@@ -35,6 +35,10 @@ class JniExportScannerTest {
 		assertEquals("com.example.Foo#bar", JniExportScanner.demangle("Java_com_example_Foo_bar__I"));
 		assertEquals("com.example.Foo#bar",
 				JniExportScanner.demangle("Java_com_example_Foo_bar__Ljava_lang_String_2II"));
+		// Array parameters are escaped as _3 ([ in JNI mangling); the __ before
+		// _3I is still the overload delimiter, not part of the method name.
+		assertEquals("com.example.Foo#bar", JniExportScanner.demangle("Java_com_example_Foo_bar___3I"));
+		assertEquals("com.example.Foo#process", JniExportScanner.demangle("Java_com_example_Foo_process___3B"));
 	}
 
 	@Test

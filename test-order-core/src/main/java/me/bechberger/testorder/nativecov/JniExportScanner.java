@@ -105,9 +105,10 @@ public final class JniExportScanner {
 
 	/**
 	 * Finds the overload-signature delimiter: the first {@code __} followed by a
-	 * JNI parameter-type encoding character (I J Z B C S F D L [) or end of string.
-	 * {@code __} followed by {@code _1} (escaped underscore) or {@code _0hhhh}
-	 * (unicode escape) is part of the method name, not a delimiter.
+	 * JNI parameter-type encoding start — a raw type char (I J Z B C S F D L), an
+	 * escaped array marker {@code _3} (JNI escapes {@code [} as {@code _3}), or end
+	 * of string. {@code __} followed by other escapes ({@code _0hhhh} unicode,
+	 * {@code _1}/{@code _2}) is part of the method name, not a delimiter.
 	 */
 	private static int findOverloadDelimiter(String body) {
 		int idx = 0;
@@ -119,6 +120,10 @@ public final class JniExportScanner {
 			char next = body.charAt(after);
 			if (next == 'I' || next == 'J' || next == 'Z' || next == 'B' || next == 'C' || next == 'S' || next == 'F'
 					|| next == 'D' || next == 'L' || next == '[') {
+				return idx;
+			}
+			if (next == '_' && after + 1 < body.length() && body.charAt(after + 1) == '3') {
+				// __ followed by _3: escaped [ starting an array parameter signature
 				return idx;
 			}
 			idx = after;

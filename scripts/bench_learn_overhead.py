@@ -107,16 +107,17 @@ def repo_java_home(repo: str) -> str:
 def repo_already_configured(repo: str) -> bool:
     return _bash_fn("detect_plugin_already_configured", repo) == "true"
 
-def inject_plugin(repo: str) -> tuple[bool, str]:
+def inject_plugin(repo: str) -> tuple[bool, str | None]:
     """Injects the test-order extension and returns (injected, original_xml).
-    The caller must restore the original file in a finally block."""
+    original_xml is the prior extensions.xml content when a pre-existing file
+    was merged, else None. The caller must restore it in a finally block."""
     if repo_already_configured(repo):
-        return False, ""
+        return False, None
     mvn_dir  = THIRD_PARTY / repo / ".mvn"
-    ext_file = mvn_dir / ".mvn" / "extensions.xml"
+    ext_file = mvn_dir / "extensions.xml"
     original = ext_file.read_text() if ext_file.exists() else None
     if original is not None and PLUGIN_ARTIFACT in original:
-        return False, original
+        return False, None
     mvn_dir.mkdir(exist_ok=True)
     if original is not None:
         # Merge: preserve existing extensions, append test-order
@@ -124,12 +125,11 @@ def inject_plugin(repo: str) -> tuple[bool, str]:
             EXT_XML.format(group=PLUGIN_GROUP, artifact=PLUGIN_ARTIFACT,
                            version=PLUGIN_VERSION) + "\n</extensions>")
         ext_file.write_text(merged)
-    else:
-        ext_file.parent.mkdir(parents=True, exist_ok=True)
-        ext_file.write_text(EXT_XML.format(
-            group=PLUGIN_GROUP, artifact=PLUGIN_ARTIFACT, version=PLUGIN_VERSION,
-        ))
-    return True, original or ""
+        return True, original
+    ext_file.write_text(EXT_XML.format(
+        group=PLUGIN_GROUP, artifact=PLUGIN_ARTIFACT, version=PLUGIN_VERSION,
+    ))
+    return True, None
 
 def build_base_args(repo: str) -> tuple[list[str], dict]:
     module    = repo_module(repo)
@@ -249,74 +249,74 @@ def bench(repos: list[str], runs: int, out_path: Path) -> None:
                 base_args, env = build_base_args(repo)
                 n_tests = -1
 
-            print(f"\n{'='*60}")
-            print(f"  {repo}")
-            print(f"{'='*60}")
+                print(f"\n{'='*60}")
+                print(f"  {repo}")
+                print(f"{'='*60}")
 
-            for run_i in range(1, runs + 1):
-                # ── baseline (once per run, shared across modes) ──
-                bl_log  = log_dir / repo / f"baseline_run{run_i}.log"
-                bl_args = base_args + ["test", "-Dtestorder.skip=true"]
-                print(f"  [run {run_i}/{runs}] baseline ...", end="", flush=True)
-                bl_wall, bl_status = run_mvn(repo, bl_args, env, bl_log)
-                bl_n, bl_test_s = count_tests_from_log(bl_log)
-                if n_tests < 0 and bl_n > 0:
-                    n_tests = bl_n
-                print(f" wall={bl_wall:.1f}s  tests={bl_test_s:.1f}s  ({bl_status})")
+                for run_i in range(1, runs + 1):
+                    # ── baseline (once per run, shared across modes) ──
+                    bl_log  = log_dir / repo / f"baseline_run{run_i}.log"
+                    bl_args = base_args + ["test", "-Dtestorder.skip=true"]
+                    print(f"  [run {run_i}/{runs}] baseline ...", end="", flush=True)
+                    bl_wall, bl_status = run_mvn(repo, bl_args, env, bl_log)
+                    bl_n, bl_test_s = count_tests_from_log(bl_log)
+                    if n_tests < 0 and bl_n > 0:
+                        n_tests = bl_n
+                    print(f" wall={bl_wall:.1f}s  tests={bl_test_s:.1f}s  ({bl_status})")
 
-                if bl_status in ("timeout", "error"):
+                    if bl_status in ("timeout", "error"):
+                        for mode in MODES:
+                            csv_out.write({
+                                "repo": repo, "n_tests": n_tests, "mode": mode,
+                                "run": run_i,
+                                "baseline_wall_s": round(bl_wall, 2), "learn_wall_s": "",
+                                "baseline_test_s": bl_test_s,         "learn_test_s": "",
+                                "overhead_pct": "", "status": f"baseline_{bl_status}",
+                            })
+                        continue
+
+                    # ── learn run per mode ──
                     for mode in MODES:
-                        csv_out.write({
-                            "repo": repo, "n_tests": n_tests, "mode": mode,
-                            "run": run_i,
-                            "baseline_wall_s": round(bl_wall, 2), "learn_wall_s": "",
-                            "baseline_test_s": bl_test_s,         "learn_test_s": "",
-                            "overhead_pct": "", "status": f"baseline_{bl_status}",
-                        })
-                    continue
-
-                # ── learn run per mode ──
-                for mode in MODES:
-                    # Remove only the benchmark-created index, restoring any
-                    # backed-up pre-existing state (state.lz4 has run history).
-                    if backup_dir.exists():
-                        if live_dir.exists():
+                        # Remove only the benchmark-created index, restoring any
+                        # backed-up pre-existing state (state.lz4 has run history).
+                        if backup_dir.exists():
+                            if live_dir.exists():
+                                shutil.rmtree(live_dir)
+                            shutil.copytree(backup_dir, live_dir, dirs_exist_ok=True)
+                        elif live_dir.exists():
                             shutil.rmtree(live_dir)
-                        shutil.copytree(backup_dir, live_dir, dirs_exist_ok=True)
-                    elif live_dir.exists():
-                        shutil.rmtree(live_dir)
 
-                    learn_log  = log_dir / repo / f"learn_{mode}_run{run_i}.log"
-                    learn_args = base_args + [
-                        "test",
-                        "-Dtestorder.mode=learn",
-                        f"-Dtestorder.instrumentation.mode={mode}",
-                    ]
-                    label = f"{mode}{'*' if mode == DEFAULT_MODE else ' '}"
-                    print(f"  [run {run_i}/{runs}] learn {label} ...", end="", flush=True)
-                    learn_wall, status = run_mvn(repo, learn_args, env, learn_log)
-                    _, learn_test_s = count_tests_from_log(learn_log)
+                        learn_log  = log_dir / repo / f"learn_{mode}_run{run_i}.log"
+                        learn_args = base_args + [
+                            "test",
+                            "-Dtestorder.mode=learn",
+                            f"-Dtestorder.instrumentation.mode={mode}",
+                        ]
+                        label = f"{mode}{'*' if mode == DEFAULT_MODE else ' '}"
+                        print(f"  [run {run_i}/{runs}] learn {label} ...", end="", flush=True)
+                        learn_wall, status = run_mvn(repo, learn_args, env, learn_log)
+                        _, learn_test_s = count_tests_from_log(learn_log)
 
-                    # overhead based on total wall time (compile + test + everything)
-                    if status == "ok":
-                        overhead_pct = round((learn_wall - bl_wall) / bl_wall * 100, 1)
-                    else:
-                        overhead_pct = ""
+                        # overhead based on total wall time (compile + test + everything)
+                        if status == "ok":
+                            overhead_pct = round((learn_wall - bl_wall) / bl_wall * 100, 1)
+                        else:
+                            overhead_pct = ""
 
-                    print(f" wall={learn_wall:.1f}s  tests={learn_test_s:.1f}s  overhead={overhead_pct}%  ({status})")
+                        print(f" wall={learn_wall:.1f}s  tests={learn_test_s:.1f}s  overhead={overhead_pct}%  ({status})")
 
-                    csv_out.write({
-                        "repo":             repo,
-                        "n_tests":          n_tests,
-                        "mode":             mode,
-                        "run":              run_i,
-                        "baseline_wall_s":  round(bl_wall, 2),
-                        "learn_wall_s":     round(learn_wall, 2) if status == "ok" else "",
-                        "baseline_test_s":  bl_test_s,
-                        "learn_test_s":     learn_test_s if status == "ok" else "",
-                        "overhead_pct":     overhead_pct,
-                        "status":           status,
-                    })
+                        csv_out.write({
+                            "repo":             repo,
+                            "n_tests":          n_tests,
+                            "mode":             mode,
+                            "run":              run_i,
+                            "baseline_wall_s":  round(bl_wall, 2),
+                            "learn_wall_s":     round(learn_wall, 2) if status == "ok" else "",
+                            "baseline_test_s":  bl_test_s,
+                            "learn_test_s":     learn_test_s if status == "ok" else "",
+                            "overhead_pct":     overhead_pct,
+                            "status":           status,
+                        })
             finally:
                 # Restore pre-existing state after all trials for this repo.
                 if backup_dir.exists():
@@ -325,12 +325,12 @@ def bench(repos: list[str], runs: int, out_path: Path) -> None:
                     shutil.copytree(backup_dir, live_dir, dirs_exist_ok=True)
                     shutil.rmtree(backup_dir)
                 # Restore the original extensions.xml if we injected.
-                if injected and original_xml is not None:
+                if injected:
                     ext_file = repo_dir / ".mvn" / "extensions.xml"
-                    ext_file.write_text(original_xml)
-                elif injected:
-                    ext_file = repo_dir / ".mvn" / "extensions.xml"
-                    ext_file.unlink(missing_ok=True)
+                    if original_xml is not None:
+                        ext_file.write_text(original_xml)
+                    else:
+                        ext_file.unlink(missing_ok=True)
     finally:
         csv_out.close()
 

@@ -17,7 +17,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$SCRIPT_DIR/.."
 PETCLINIC="$ROOT/third-party/spring-petclinic"
-PLUGIN_VERSION="$(mvn -B -ntp -q -Dexpression=project.version -DforceStdout 2>/dev/null)"
+# Resolve the effective plugin version from the checkout's own pom (not a
+# hardcoded pin). help:evaluate is the goal that evaluates the expression.
+PLUGIN_VERSION="$(mvn -B -ntp -q -f "$ROOT/pom.xml" help:evaluate -Dexpression=project.version -DforceStdout 2>/dev/null)"
+if [[ -z "$PLUGIN_VERSION" ]]; then
+    log "ERROR: could not resolve test-order plugin version from $ROOT/pom.xml"
+    exit 2
+fi
 STOP_ON_FIRST=false
 
 while [[ $# -gt 0 ]]; do
@@ -38,6 +44,10 @@ log "Plugin installed."
 
 # ── 2. Learn run — populate the dependency index ─────────────────────────────
 log "Running learn pass to populate dependency index..."
+# Remove any stale report from a prior invocation BEFORE detection so this
+# run's result is the only possible source of truth.
+REPORT="$PETCLINIC/.test-order/detection/od-detection-report.json"
+rm -f "$REPORT"
 mvn -f "$PETCLINIC/pom.xml" \
     "me.bechberger:test-order-maven-plugin:${PLUGIN_VERSION}:learn" \
     -Dmaven.gitcommitid.skip=true \
@@ -66,14 +76,10 @@ if [[ $MVN_EXIT -ne 0 ]]; then
     exit 2
 fi
 
-# ── 4. Check the report ───────────────────────────────────────────────────────
-REPORT="$PETCLINIC/.test-order/detection/od-detection-report.json"
-
-# Remove any stale report from a prior invocation so this run's result is
-# the only possible source of truth.
-rm -f "$REPORT"
-
-FINDING_COUNT=$(python3 - "$REPORT" <<'PYEOF'
+# Parse with a set -e-safe guard: a missing or corrupt report is a
+# configuration error (exit 2); exit 1 is reserved for a valid report
+# without the expected finding.
+if ! FINDING_COUNT="$(python3 - "$REPORT" <<'PYEOF'
 import json, sys
 try:
     data = json.load(open(sys.argv[1]))
@@ -91,10 +97,8 @@ except (json.JSONDecodeError, FileNotFoundError) as e:
     print(f"ERROR: {e}", file=sys.stderr)
     sys.exit(2)
 PYEOF
-)
-READ_STATUS=$?
-if [[ $READ_STATUS -ne 0 ]]; then
-    log "ERROR: Failed to parse detection report (exit $READ_STATUS)"
+)"; then
+    log "ERROR: Failed to parse detection report (missing or invalid: $REPORT)"
     exit 2
 fi
 

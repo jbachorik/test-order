@@ -465,9 +465,10 @@ public abstract class TestOrderExtension {
         if (isSubproject) {
             // Use the full Gradle path (not just the leaf name) to avoid
             // collisions between sibling subprojects with the same leaf name.
-            String pathHash = Integer.toHexString(project.getPath().hashCode());
+            // Encoding is injective: "-" doubles, ":" singles, so distinct
+            // paths (unlike 32-bit hashCode values) never produce one name.
             getNativeHashFile().convention(localDir.dir("hashes")
-                    .file(project.getName() + "-" + pathHash + "-native-hashes.lz4"));
+                    .file(project.getName() + "-" + sanitizeGradlePath(project.getPath()) + "-native-hashes.lz4"));
         } else {
             getNativeHashFile().convention(localDir.file("native-hashes.lz4"));
         }
@@ -476,6 +477,15 @@ public abstract class TestOrderExtension {
         // or its own built-in defaults (newTest=100, changedTest=80, maxFailure=60, etc.).
         // Setting conventions here would always override those, preventing the optimizer
         // from having any effect.
+    }
+
+    /**
+     * Injective encoding of a Gradle project path for file names: "-" doubles,
+     * ":" singles — distinct paths never produce the same encoding (a 32-bit
+     * hashCode could still collide across subprojects).
+     */
+    static String sanitizeGradlePath(String path) {
+        return path.replace("-", "--").replace(":", "-");
     }
 
     /**

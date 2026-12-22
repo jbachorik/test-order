@@ -98,10 +98,10 @@ public final class NativeChangeDetector {
 			Set<String> normalized = new LinkedHashSet<>();
 			for (String entry : ChangeDetectionSupport.parseExplicitClasses(explicitPaths)) {
 				String portableEntry = entry.replace('\\', '/');
-				if (isAbsoluteNativeKey(portableEntry)) {
-					// A portable absolute form (e.g. C:/.. on POSIX) is not a host path:
-					// preserve it as an absolute-form key instead of resolving it
-					// against the project root, where '..' could cancel the drive.
+				if (portableEntry.matches("^[A-Za-z]:/.*")) {
+					// A portable drive-letter form (e.g. C:/.. on POSIX) is not a host
+					// path: preserve it as an absolute-form key instead of resolving
+					// it against the project root, where '..' could cancel the drive.
 					normalized.add(portableEntry);
 					continue;
 				}
@@ -246,19 +246,23 @@ public final class NativeChangeDetector {
 				} catch (IOException ignored) {
 					// Hash anyway; unavailable metadata can never justify reusing a hash.
 				}
-				String hash = FileHashStore.sha256RawSafe(file);
 				NativeHashEntry old = previous.get(key);
-				if (attributes != null && !hash.isEmpty() && old != null && old.size() != null && old.modified() != null
+				if (attributes != null && old != null && old.size() != null && old.modified() != null
 						&& old.size() == attributes.size() && old.modified().equals(attributes.lastModifiedTime())) {
-					entries.put(key, old);
-				} else {
-					// A failed read (empty hash) must never reuse metadata: the next
-					// scan would see identical metadata for different bytes.
-					entries.put(key,
-							new NativeHashEntry(hash,
-									hash.isEmpty() ? null : attributes == null ? null : attributes.size(),
-									hash.isEmpty() ? null : attributes == null ? null : attributes.lastModifiedTime()));
+					// Metadata fast path: reuse without reading contents. A stale entry
+					// whose stored hash is empty (a previous failed read) must not be
+					// reused — identical metadata for different bytes.
+					if (!old.hash().isEmpty()) {
+						entries.put(key, old);
+						continue;
+					}
 				}
+				String hash = FileHashStore.sha256RawSafe(file);
+				// A failed read (empty hash) must never reuse metadata: the next
+				// scan would see identical metadata for different bytes.
+				entries.put(key,
+						new NativeHashEntry(hash, hash.isEmpty() ? null : attributes == null ? null : attributes.size(),
+								hash.isEmpty() ? null : attributes == null ? null : attributes.lastModifiedTime()));
 			}
 		}
 		return entries;
@@ -290,6 +294,8 @@ public final class NativeChangeDetector {
 
 	/**
 	 * Whether a native unit key is an absolute Unix or forward-slash drive path.
+	 * Used to filter machine-specific absolute keys out of coverage artifacts and
+	 * demangled JNI units — such keys can never match project-relative index keys.
 	 */
 	public static boolean isAbsoluteNativeKey(String key) {
 		return key.startsWith("/") || key.matches("^[A-Za-z]:/.*");
@@ -414,12 +420,13 @@ public final class NativeChangeDetector {
 			published = true;
 		} finally {
 			if (!published) {
-				Files.deleteIfExists(temporaryFile);
+				// Close before deleting: on Windows an open handle blocks deletion.
 				try {
 					rawOut.close();
 				} catch (IOException ignored) {
 					// Best-effort close on the failure path.
 				}
+				Files.deleteIfExists(temporaryFile);
 			}
 		}
 	}

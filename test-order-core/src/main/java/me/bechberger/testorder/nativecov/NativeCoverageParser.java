@@ -152,7 +152,10 @@ public final class NativeCoverageParser {
 		if (map.containsKey("files")) {
 			// gcovr JSON: {"files": [{"file": "...", ...}, ...]}
 			if (test == null) {
-				test = testFromFilename(artifact);
+				// Whole-report gcovr artifacts (gcovr.json, coverage.json, report.json)
+				// must not become phantom default-package tests: only a dotted stem
+				// is accepted here.
+				test = testFromFilename(artifact, true);
 			}
 			if (test == null) {
 				warnings.add("gcovr artifact " + artifact.getFileName()
@@ -173,6 +176,8 @@ public final class NativeCoverageParser {
 			return;
 		}
 		if (test == null) {
+			// Generic per-test JSON without a 'test' field: the format is per-test,
+			// so a dotless stem (default-package test) is legitimate here.
 			test = testFromFilename(artifact);
 		}
 		if (test == null) {
@@ -309,10 +314,22 @@ public final class NativeCoverageParser {
 
 	/** Test FQCN from the artifact filename stem, or null when it cannot be one. */
 	private static String testFromFilename(Path artifact) {
+		return testFromFilename(artifact, false);
+	}
+
+	/**
+	 * Test FQCN from the artifact filename stem, or null when it cannot be one.
+	 *
+	 * @param requireDotted
+	 *            when true, the stem must contain a package separator (a dot); used
+	 *            for JSON fallbacks where whole-report filenames such as gcovr.json
+	 *            would otherwise be mistaken for default-package tests.
+	 */
+	private static String testFromFilename(Path artifact, boolean requireDotted) {
 		String name = artifact.getFileName().toString();
 		int dot = name.lastIndexOf('.');
 		String stem = dot > 0 ? name.substring(0, dot) : name;
-		if (stem.isEmpty()) {
+		if (stem.isEmpty() || (requireDotted && !stem.contains("."))) {
 			return null;
 		}
 		for (String part : stem.split("\\.", -1)) {

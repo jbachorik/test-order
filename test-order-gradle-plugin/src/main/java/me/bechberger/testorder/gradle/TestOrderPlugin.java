@@ -3007,7 +3007,7 @@ public class TestOrderPlugin implements Plugin<Project> {
                 .testHashFile(ext.getTestHashFile().get().getAsFile().toPath())
                 .methodHashFile(ext.getMethodHashFile().get().getAsFile().toPath())
                 .bytecodeHashFile(ext.getBytecodeHashFile().get().getAsFile().toPath())
-                .nativeHashFile(ext.getNativeHashFile().get().getAsFile().toPath())
+                .nativeHashFile(adoptLegacyNativeHashFile(ext.getNativeHashFile().get().getAsFile(), project.getName()).toPath())
                 .nativeRoots(resolveNativeRoots(project, ext))
                 .nativeProjects(aggregateNativeProjects(project, ext))
                 .bytecodeChangeDetectionEnabled(ext.getBytecodeChangeDetectionEnabled().get())
@@ -3470,7 +3470,7 @@ public class TestOrderPlugin implements Plugin<Project> {
                 }
                 entries.add(new PluginContext.NativeProjectEntry(
                         p.getProjectDir().toPath().toAbsolutePath().normalize(),
-                        other.getNativeHashFile().get().getAsFile().toPath(),
+                        adoptLegacyNativeHashFile(other.getNativeHashFile().get().getAsFile(), p.getName()).toPath(),
                         roots));
             } catch (RuntimeException e) {
                 project.getLogger().warn(
@@ -3479,6 +3479,47 @@ public class TestOrderPlugin implements Plugin<Project> {
             }
         }
         return entries;
+    }
+
+    /**
+     * Adopts a legacy-convention native hash snapshot when the current file does
+     * not exist yet: without this, upgrading the naming convention silently
+     * orphans the warm baseline and the next detection reports the entire native
+     * tree as changed (one full over-select run).
+     */
+    static File adoptLegacyNativeHashFile(File target, String projectName) {
+        if (target.exists()) {
+            return target;
+        }
+        File dir = target.getParentFile();
+        if (dir == null || !dir.isDirectory()) {
+            return target;
+        }
+        // Legacy conventions: <name>-native-hashes.lz4 (leaf-name) and
+        // <name>-<1..8 hex>-native-hashes.lz4 (hashCode suffix). The regex will
+        // not match a differently-prefixed sibling (e.g. "lib-extra-...").
+        java.util.regex.Pattern legacy = java.util.regex.Pattern
+                .compile(java.util.regex.Pattern.quote(projectName) + "(?:-[0-9a-f]{1,8})?-native-hashes\\.lz4");
+        File best = null;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && !f.equals(target) && legacy.matcher(f.getName()).matches()) {
+                    if (best == null || f.lastModified() > best.lastModified()) {
+                        best = f;
+                    }
+                }
+            }
+        }
+        if (best == null) {
+            return target;
+        }
+        try {
+            java.nio.file.Files.move(best.toPath(), target.toPath());
+        } catch (java.io.IOException e) {
+            // Keep the legacy file; detection just re-hashes once more.
+        }
+        return target;
     }
 
     /** Coverage directory declared for native collect, or null when not set. */

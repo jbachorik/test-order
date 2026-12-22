@@ -162,6 +162,39 @@ class NativeCoverageParserTest {
 	}
 
 	@Test
+	void reportNamedGcovrArtifactDoesNotCreatePhantomTest() throws Exception {
+		setup();
+		// gcovr's own report filename: a dotless stem that is a valid Java
+		// identifier. Without a 'test' field it must be skipped, not turned into
+		// a phantom default-package test covering every file in the report.
+		writeArtifact("gcovr.json", """
+				{
+				  "format_version": "0.5",
+				  "files": [
+				    {"file": "src/profiling/foo.cpp", "lines": [{"line_number": 1, "count": 3}]}
+				  ]
+				}
+				""");
+		NativeCoverageParser.Result result = NativeCoverageParser.parse(root, coverageDir, nativeRoots);
+		assertEquals(0, result.artifactsParsed());
+		assertTrue(result.testToFiles().isEmpty(),
+				"no phantom 'gcovr' test class may be created from a report-named artifact");
+		assertTrue(result.warnings().stream().anyMatch(w -> w.contains("gcovr.json")));
+	}
+
+	@Test
+	void defaultPackagePerTestArtifactIsAccepted() throws Exception {
+		setup();
+		// Generic per-test format without a package: dotless stem is legitimate.
+		writeArtifact("FooTest.json", """
+				{"coveredFiles": ["src/profiling/foo.cpp"]}
+				""");
+		NativeCoverageParser.Result result = NativeCoverageParser.parse(root, coverageDir, nativeRoots);
+		assertEquals(1, result.artifactsParsed());
+		assertEquals(Set.of("src/profiling/foo.cpp"), result.testToFiles().get("FooTest"));
+	}
+
+	@Test
 	void zeroCoverageGcovrEntriesDoNotCreateEdgesButArtifactCounts() throws Exception {
 		setup();
 		writeArtifact("com.example.ZeroTest.json", """
